@@ -146,40 +146,14 @@ class DarshanKarkera:
 
 <div align="center">
 
-[![Azure AI Drafter](https://github-readme-stats.vercel.app/api/pin/?username=kd444&repo=azure-ai-drafter&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1&icon_color=6366F1)](https://github.com/kd444/azure-ai-drafter)
+### [🏗️ Azure AI Drafter](https://github.com/kd444/azure-ai-drafter)
 
 **🏆 1st Place - Azure AI Developer Hackathon 2025**
 
 _AI-powered platform integrating artificial intelligence to enhance the architectural design process_
 
-[![YouTube Demo](https://img.shields.io/badge/▶_Watch_Demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=8MbW8X5FNyc)
-
-</div>
-
----
-
-## 📊 GitHub Stats
-
-<div align="center">
-
-<img src="https://github-readme-stats.vercel.app/api?username=kd444&show_icons=true&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1&icon_color=6366F1" alt="GitHub Stats" height="180"/>
-<img src="https://github-readme-streak-stats.herokuapp.com/?user=kd444&theme=tokyonight&hide_border=true&background=0D1117&ring=6366F1&fire=6366F1&currStreakLabel=6366F1" alt="GitHub Streak" height="180"/>
-
-</div>
-
-<div align="center">
-
-<img src="https://github-readme-stats.vercel.app/api/top-langs/?username=kd444&layout=compact&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1" alt="Top Languages" height="180"/>
-
-</div>
-
----
-
-## 📈 Contribution Graph
-
-<div align="center">
-
-[![Darshan's github activity graph](https://github-readme-activity-graph.vercel.app/graph?username=kd444&theme=tokyo-night&hide_border=true&bg_color=0D1117)](https://github.com/ashutosh00710/github-readme-activity-graph)
+[![GitHub](https://img.shields.io/badge/View_Code-100000?style=for-the-badge&logo=github&logoColor=white)](https://github.com/kd444/azure-ai-drafter)
+[![YouTube Demo](https://img.shields.io/badge/Watch_Demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=8MbW8X5FNyc)
 
 </div>
 
