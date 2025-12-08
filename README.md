@@ -1,179 +1,205 @@
-### hey there , I'm Darshan Karkera - [kd][codechef]
+<div align="center">
 
-## I'm a Developer!!
+# Hey there! I'm Darshan Karkera 👋
 
--   🏢 I'm currently working as a Fullstack Developer in TCS.
--   🔭 My current focus is improving my problem solving muscle using DSA.
--   🌱 I’m currently learning ML Algos.
--   ⚡ Fun fact: I like driving, photography and procrastinating.
+### 🚀 Generative AI Engineer | Full Stack Developer
 
-### Connect with me:
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-0077B5?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/darshan-k98)
+[![GitHub](https://img.shields.io/badge/GitHub-100000?style=for-the-badge&logo=github&logoColor=white)](https://github.com/kd444)
+[![LeetCode](https://img.shields.io/badge/LeetCode-FFA116?style=for-the-badge&logo=leetcode&logoColor=black)](https://leetcode.com/kd_98/)
+[![Email](https://img.shields.io/badge/Email-D14836?style=for-the-badge&logo=gmail&logoColor=white)](mailto:karkeradarshan98@gmail.com)
 
-[<img align="left" alt="LinkedIn" width="30px" src="https://media-exp1.licdn.com/dms/image/C4D0BAQGZKGGJ75S72g/company-logo_200_200/0/1629754938156?e=2159024400&v=beta&t=IBmR7Q39iR_z3FiY6IcQlprM2MrTQxERxe2S1B1GY_M" />][linkedin]
-[<img align="left" alt="Instagram" width="30px" src="https://upload.wikimedia.org/wikipedia/commons/thumb/e/e7/Instagram_logo_2016.svg/768px-Instagram_logo_2016.svg.png" />][instagram]
-[<img align="left" alt="Instagram" width="30px" src="https://upload.wikimedia.org/wikipedia/commons/1/19/LeetCode_logo_black.png" />][leetcode]
-[<img align="left" alt="Instagram" width="65px" src="https://upload.wikimedia.org/wikipedia/commons/archive/7/7c/20140912155122%21Kaggle_logo.png" />][kaggle]
-<br />
+<img src="https://readme-typing-svg.herokuapp.com?font=Fira+Code&weight=600&size=20&pause=1000&color=6366F1&center=true&vCenter=true&random=false&width=500&lines=Building+AI-Powered+Solutions;LangChain+%7C+LangGraph+%7C+RAG;AWS+Certified+Cloud+Developer" alt="Typing SVG" />
+
+</div>
 
 ---
 
-## :open_book: :books: Skilled in :closed_book: :desktop_computer:
+## 🧑‍💻 About Me
 
-### Languages:
+```python
+class DarshanKarkera:
+    def __init__(self):
+        self.role = "Software Engineer 2"
+        self.company = "JLL Technologies"
+        self.location = "Denton, TX"
+        self.education = "MS Computer Science @ UNT (4.0 GPA)"
 
-<code><img src="https://user-images.githubusercontent.com/56977021/138318676-04ddfcc7-3ab4-4fba-a7ba-ddd743d7705e.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138323146-a994b0a6-d746-4f21-914d-b3068d3ad0b4.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138315503-c4ffca61-0f7a-4861-8c0b-28fcf9e0e542.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138315505-eda55214-f45f-48e6-8ed6-a6e5c5944773.png" height="30"></code>
+    def current_focus(self):
+        return [
+            "Building AI-powered enterprise applications",
+            "Multi-agent systems & Agentic workflows",
+            "LLM optimization & RAG architectures"
+        ]
 
-### Web Development (Full-stack):
+    def fun_fact(self):
+        return "I love hitting the gym, traveling, and photography 🏋️📸✈️"
+```
 
-### Backend/Server:
-
-<code><img src="https://user-images.githubusercontent.com/56977021/138566323-022d49b6-f69b-4498-9ab3-9f2b747192ef.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566375-dc5ef350-2d83-42e9-a97e-1b1208fc772d.jpg" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566325-3a2abf8f-14ae-4784-9ee4-f60e115af422.jpg" height="30"></code>
-
-### Micro-Services:
-
-<code><img src="https://user-images.githubusercontent.com/56977021/138566676-2c65cea1-b8b8-43fd-ab42-3a9cc9a781b1.png" height="30"></code>
-
-### Frontend/UI:
-
-<code><img src="https://user-images.githubusercontent.com/56977021/138566892-35bc7b33-5fac-4b4b-a271-94f4f69c40b8.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566891-3dc05a23-8e04-4693-bcc1-ff97979f2ee8.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566893-8c705426-4fc4-41d1-a0ea-31a36a4d8de6.jpg" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566890-76eecdbb-faec-4190-80ce-7a6f870fff34.jpg" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566894-4411fd1e-b25c-4335-abd1-bfc7bcc4d371.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138566895-772947ec-8e43-484a-a834-4a21400e436c.jpeg" height="30"></code>
-
-### Database:
-
-<code><img src="https://user-images.githubusercontent.com/56977021/138321816-bd9ca266-53ed-4a6d-8ad4-cc35ba96f818.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138321820-a37fb179-a4c6-4a3f-9d15-f9a727041fac.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138321814-05ffe4a7-ed04-44d7-bc75-a93e511c21ff.png" height="30"></code>
-
-### Cloud/Dev-Ops:
-
-<code><img src="https://user-images.githubusercontent.com/56977021/138567224-0ceecf15-530d-45d1-9989-35b37e5ff1f8.jpeg" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138567228-e90aa04d-e125-42d3-985e-c9412e22be37.jpg" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138567230-85d23e55-d06b-421f-8712-2f4b7276a7f4.png" height="30"></code>
-<code><img src="https://user-images.githubusercontent.com/56977021/138567229-57b27cc3-d139-4706-ab9e-e34e54a1ee7d.jpg" height="30"></code>
+-   🔭 Currently building **AI-powered solutions** for enterprise applications
+-   🤖 Passionate about **LangChain, LangGraph, and Multi-Agent Systems**
+-   🎓 Pursuing **MS in Computer Science** at University of North Texas
+-   ⚡ Always exploring the latest in **Generative AI and Agentic Workflows**
+-   🏋️ When not coding: **Gym, Traveling, Photography**
 
 ---
 
-## Work Experience :computer_mouse: :desktop_computer: :keyboard:
+## 🏆 Achievements & Awards
 
-|      💼 Designation       | 🏢Organization |      ⏰Timeline      |
-| :-----------------------: | :------------: | :------------------: |
-| Assistant System Engineer |  [@TCS][tcs]   | April 2021 - Present |
+<div align="center">
 
----
+|                  🥇 Achievement                  | 📅 Year |
+| :----------------------------------------------: | :-----: |
+|   **1st Place** - Azure AI Developer Hackathon   |  2025   |
+| **2nd Place** - Goldman Sachs Challenge, HackUNT |  2024   |
+|         Tech Engineering Award - JLLT Q4         |  2024   |
+|               On Spot Award - TCS                |  2022   |
 
-## 👨‍🎓🎓 Courses/Certifications 🎓👨‍🎓
-
-|                  🍱 Course                   | 🏢Organization | ⏰Timeline |
-| :------------------------------------------: | :------------: | :--------: |
-| [Vue JS with Vuex and Vue Router][vue-certi] |     Udemy      |  Aug 2021  |
-
----
-
-## 🏆 Achievements and Awards 🏆
-
-| [On Spot Award][on-spot-award] for identifying and resolving critical severity issues with a live production application with my technical expertise |
-| :--------------------------------------------------------------------------------------------------------------------------------------------------: |
+</div>
 
 ---
 
-<h3>👑🔺Most Popular Open-Source Repositories🔺👑</h3>
-<table>
-  <thead align="center">
-    <tr border: none;>
-      <td><b>🎁 Projects</b></td>
-      <td><b>🛠 Language/Tools</b></td>
-      <td><b>⏰Timeline</b></td>
-    </tr>
-  </thead>
-  <tbody>
-  <tr>
-	    <td><a href="https://github.com/kd444/VUE_Movie_Search_App"><b>Movie Search</b></a></td>
-      <td><b>VUE, JS, HTML</b></td>
-      <td><b>2021</b></td>
-  </tr>
- <tr>
-	    <td><a href="https://github.com/kd444/MERN_E-Commerce_App"><b>MERN_E-Commerce_App
-</b></a></td>
-      <td><b>HTML, CSS, JS, Bootstrap</b></td>
-      <td><b>2022</b></td>
-  </tr>
-  </tbody>	 
-</table>
+## 🛠️ Tech Stack
 
-<!-- Connect with me -->
+<div align="center">
 
-[instagram]: https://www.instagram.com/darshank98_/
-[linkedin]: https://www.linkedin.com/in/darshan-k98
-[codechef]: https://www.codechef.com/users/darshan998
-[leetcode]: https://leetcode.com/kd_98/
-[kaggle]: https://www.kaggle.com/darshankarkera
+### 🤖 Generative AI & LLM
 
+![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white)
+![OpenAI](https://img.shields.io/badge/OpenAI-412991?style=for-the-badge&logo=openai&logoColor=white)
+![Azure OpenAI](https://img.shields.io/badge/Azure_OpenAI-0078D4?style=for-the-badge&logo=microsoft-azure&logoColor=white)
+![RAG](https://img.shields.io/badge/RAG-FF6F00?style=for-the-badge&logo=databricks&logoColor=white)
+![Hugging Face](https://img.shields.io/badge/Hugging_Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)
 
-<!-- LANGUAGES -->
+### 💻 Languages
 
-[c]: https://user-images.githubusercontent.com/56977021/138315498-528399d9-ded5-4e83-b972-41cc78d9e0b8.png
-[cpp]: https://user-images.githubusercontent.com/56977021/138318676-04ddfcc7-3ab4-4fba-a7ba-ddd743d7705e.png
-[java]: https://user-images.githubusercontent.com/56977021/138323146-a994b0a6-d746-4f21-914d-b3068d3ad0b4.png
-[js]: https://user-images.githubusercontent.com/56977021/138315503-c4ffca61-0f7a-4861-8c0b-28fcf9e0e542.png
-[python]: https://user-images.githubusercontent.com/56977021/138315505-eda55214-f45f-48e6-8ed6-a6e5c5944773.png
-[kotlin]: https://user-images.githubusercontent.com/56977021/138318686-1bf6952a-cccb-400c-9114-11566930c307.jpg
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Java](https://img.shields.io/badge/Java-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)
+![SQL](https://img.shields.io/badge/SQL-4479A1?style=for-the-badge&logo=postgresql&logoColor=white)
+![C++](https://img.shields.io/badge/C++-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)
 
-<!-- Web Development (Full-stack)-->
-<!-- Backend -->
+### 🚀 Frameworks & Tools
 
-[jsp]: "https://user-images.githubusercontent.com/56977021/138566315-327d1ed0-af57-4804-ae70-3b461b9a302d.png"
-[servlet]: "https://user-images.githubusercontent.com/56977021/138566318-fa4b9915-63aa-4eda-b31a-d6fb8269a50d.png"
-[spring]: "https://user-images.githubusercontent.com/56977021/138566322-78dae502-d917-4172-8ae2-dfb7f2e5a68b.png"
-[spring-boot]: "https://user-images.githubusercontent.com/56977021/138566323-022d49b6-f69b-4498-9ab3-9f2b747192ef.png"
-[hibernate]: "https://user-images.githubusercontent.com/56977021/138566314-d57ca5ae-1192-4d87-8db6-87f211533913.jpeg"
-[node]: "https://user-images.githubusercontent.com/56977021/138566375-dc5ef350-2d83-42e9-a97e-1b1208fc772d.jpg"
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
+![Django](https://img.shields.io/badge/Django-092E20?style=for-the-badge&logo=django&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-000000?style=for-the-badge&logo=flask&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring_Boot-6DB33F?style=for-the-badge&logo=springboot&logoColor=white)
+![React](https://img.shields.io/badge/React-61DAFB?style=for-the-badge&logo=react&logoColor=black)
+![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)
 
-<!-- Microservices -->
+### ☁️ Cloud & DevOps
 
-[rest]: "https://user-images.githubusercontent.com/56977021/138566676-2c65cea1-b8b8-43fd-ab42-3a9cc9a781b1.png"
+![AWS](https://img.shields.io/badge/AWS-232F3E?style=for-the-badge&logo=amazon-aws&logoColor=white)
+![Azure](https://img.shields.io/badge/Azure-0078D4?style=for-the-badge&logo=microsoft-azure&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)
+![Terraform](https://img.shields.io/badge/Terraform-7B42BC?style=for-the-badge&logo=terraform&logoColor=white)
 
-<!-- Frontend -->
+### 🗄️ Databases
 
-[bt]: "https://user-images.githubusercontent.com/56977021/138566890-76eecdbb-faec-4190-80ce-7a6f870fff34.jpg"
-[css]: "https://user-images.githubusercontent.com/56977021/138566891-3dc05a23-8e04-4693-bcc1-ff97979f2ee8.png"
-[html]: "https://user-images.githubusercontent.com/56977021/138566892-35bc7b33-5fac-4b4b-a271-94f4f69c40b8.png"
-[jq]: "https://user-images.githubusercontent.com/56977021/138566893-8c705426-4fc4-41d1-a0ea-31a36a4d8de6.jpg"
-[react]: "https://user-images.githubusercontent.com/56977021/138566894-4411fd1e-b25c-4335-abd1-bfc7bcc4d371.png"
-[vue]: "https://user-images.githubusercontent.com/56977021/138566895-772947ec-8e43-484a-a834-4a21400e436c.jpeg"
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-DC382D?style=for-the-badge&logo=redis&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL-4479A1?style=for-the-badge&logo=mysql&logoColor=white)
 
-<!-- Database -->
+</div>
 
-[mysql1]: "https://user-images.githubusercontent.com/56977021/138321816-bd9ca266-53ed-4a6d-8ad4-cc35ba96f818.png"
-[mongo]: "https://user-images.githubusercontent.com/56977021/138321814-05ffe4a7-ed04-44d7-bc75-a93e511c21ff.png"
+---
 
-<!-- Cloud/Devops -->
+## 📜 Certifications
 
-[git]: "https://user-images.githubusercontent.com/56977021/138567224-0ceecf15-530d-45d1-9989-35b37e5ff1f8.jpeg"
-[github]: "https://user-images.githubusercontent.com/56977021/138567228-e90aa04d-e125-42d3-985e-c9412e22be37.jpg"
-[maven]: "https://user-images.githubusercontent.com/56977021/138567229-57b27cc3-d139-4706-ab9e-e34e54a1ee7d.jpg"
-[npm]: "https://user-images.githubusercontent.com/56977021/138567230-85d23e55-d06b-421f-8712-2f4b7276a7f4.png"
+<div align="center">
 
-<!-- Work Experience -->
+| 📜 Certification                                         |      🏢 Issuer      | 📅 Year |
+| :------------------------------------------------------- | :-----------------: | :-----: |
+| AWS Certified Cloud Developer                            | Amazon Web Services |  2025   |
+| AI Engineer - Agentic Track: Complete Agent & MCP Course |          -          |  2025   |
 
-[tcs]: https://www.tcs.com/
+</div>
 
-<!-- [grass]: -->
+---
 
-<!-- Course/Certifications -->
+## 💼 Professional Journey
 
-[vue-certi]: https://drive.google.com/file/d/1HiC_aSiJkHbIn_x9pYXzKJ7uAl3i67V1/view?usp=sharing
+<div align="center">
 
-<!-- [grass-certi]: https://user-images.githubusercontent.com/56977021/138568861-34110664-c25d-4ea6-a0da-402e332701a5.PNG -->
+| 💼 Role                 |        🏢 Company         |      📅 Timeline       |
+| :---------------------- | :-----------------------: | :--------------------: |
+| **Software Engineer 2** |     JLL Technologies      |  June 2024 - Present   |
+| Full Stack Developer    | Tata Consultancy Services | April 2021 - July 2023 |
 
-<!-- Achievements and Awards -->
+</div>
 
-[on-spot-award]: https://drive.google.com/file/d/1SIJsE4FFVQiq6ntG7HGxK5f0Daso6Vv3/view?usp=sharing
+---
+
+## 🎓 Education
+
+| 🎓 Degree                  |       🏫 University       | 📍 Location |   📊 GPA    |
+| :------------------------- | :-----------------------: | :---------: | :---------: |
+| **MS in Computer Science** | University of North Texas | Denton, TX  | **4.0/4.0** |
+
+---
+
+## 🚀 Featured Project
+
+<div align="center">
+
+[![Azure AI Drafter](https://github-readme-stats.vercel.app/api/pin/?username=kd444&repo=azure-ai-drafter&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1&icon_color=6366F1)](https://github.com/kd444/azure-ai-drafter)
+
+**🏆 1st Place - Azure AI Developer Hackathon 2025**
+
+_AI-powered platform integrating artificial intelligence to enhance the architectural design process_
+
+[![YouTube Demo](https://img.shields.io/badge/▶_Watch_Demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=8MbW8X5FNyc)
+
+</div>
+
+---
+
+## 📊 GitHub Stats
+
+<div align="center">
+
+<img src="https://github-readme-stats.vercel.app/api?username=kd444&show_icons=true&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1&icon_color=6366F1" alt="GitHub Stats" height="180"/>
+<img src="https://github-readme-streak-stats.herokuapp.com/?user=kd444&theme=tokyonight&hide_border=true&background=0D1117&ring=6366F1&fire=6366F1&currStreakLabel=6366F1" alt="GitHub Streak" height="180"/>
+
+</div>
+
+<div align="center">
+
+<img src="https://github-readme-stats.vercel.app/api/top-langs/?username=kd444&layout=compact&theme=tokyonight&hide_border=true&bg_color=0D1117&title_color=6366F1" alt="Top Languages" height="180"/>
+
+</div>
+
+---
+
+## 📈 Contribution Graph
+
+<div align="center">
+
+[![Darshan's github activity graph](https://github-readme-activity-graph.vercel.app/graph?username=kd444&theme=tokyo-night&hide_border=true&bg_color=0D1117)](https://github.com/ashutosh00710/github-readme-activity-graph)
+
+</div>
+
+---
+
+## 🤝 Let's Connect!
+
+<div align="center">
+
+I'm always excited to collaborate on **Generative AI projects**, discuss **agentic workflows**, or chat about **tech in general**!
+
+[![LinkedIn](https://img.shields.io/badge/Let's_Connect-0077B5?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/darshan-k98)
+[![Email](https://img.shields.io/badge/Drop_a_Mail-D14836?style=for-the-badge&logo=gmail&logoColor=white)](mailto:karkeradarshan98@gmail.com)
+
+</div>
+
+---
+
+<div align="center">
+
+**Thanks for visiting! ⭐ Star some repos if you find them interesting!**
+
+</div>
