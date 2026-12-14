@@ -1,0 +1,405 @@
+From cbddef63c684ca77cf3cfeacb02114ccfec0b87e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 21:02:08 +0000
+Subject: [PATCH] Security fixes: AST read-only SQL guard, restrict stdio tool
+ dispatch
+
+- query_sql only checked sql.startswith("SELECT"), so stacked statements,
+  SELECT INTO, FOR UPDATE, side-effecting functions, non-allowlisted schemas,
+  FORBIDDEN_TABLES, system tables (stl_query, pg_user) and cross-database
+  references all passed. New sql_guard.check_read_only_query parses with
+  sqlglot (Redshift dialect, already a dependency) and requires exactly one
+  SELECT/set-operation statement, rejects data-modifying/locking/INTO/COPY/
+  raw-command nodes and dangerous functions, and checks every table reference
+  (quoted/mixed case, comma joins, subqueries, unions, CTEs) against
+  ALLOWED_SCHEMAS and FORBIDDEN_TABLES.
+- stdio transport dispatched tools/call via hasattr/getattr on the tools
+  object, so any attribute (close, dunder methods) was callable; dispatch is
+  now limited to TOOL_REGISTRY.
+- transports/__init__.py imported a non-existent http_fastapi module, making
+  the package unimportable; that import is now optional.
+- docker-compose: bind the unauthenticated HTTP and metrics ports to
+  127.0.0.1.
+- Tests: guard bypass payloads, stdio dispatch, and fix the existing test
+  fixture (it lacked a workgroup ARN, so every test errored).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01ChkR8XtnAPFmv9KyaYX7db
+---
+ docker-compose.yml                    |  4 +-
+ requirements.txt                      |  2 +-
+ src/mcp_server/sql_guard.py           | 98 +++++++++++++++++++++++++++
+ src/mcp_server/tools.py               | 15 +++-
+ src/mcp_server/transports/__init__.py |  9 ++-
+ src/mcp_server/transports/stdio.py    |  9 ++-
+ tests/test_sql_guard.py               | 58 ++++++++++++++++
+ tests/test_stdio_dispatch.py          | 32 +++++++++
+ tests/test_tools.py                   | 17 ++++-
+ 9 files changed, 232 insertions(+), 12 deletions(-)
+ create mode 100644 src/mcp_server/sql_guard.py
+ create mode 100644 tests/test_sql_guard.py
+ create mode 100644 tests/test_stdio_dispatch.py
+
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 07a213f..442e6d4 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -6,8 +6,8 @@ services:
+       context: .
+       dockerfile: Dockerfile
+     ports:
+-      - "8000:8000"
+-      - "9090:9090"  # Metrics port
++      - "127.0.0.1:8000:8000"  # no auth on the HTTP transport: keep local
++      - "127.0.0.1:9090:9090"  # Metrics port
+     environment:
+       # Load from .env file
+       - AWS_REGION=${AWS_REGION:-us-east-1}
+diff --git a/requirements.txt b/requirements.txt
+index 626d465..e350df4 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -5,7 +5,7 @@ structlog>=23.2.0
+ pydantic>=2.0.0
+ 
+ # SQL parsing and validation
+-sqlglot>=20.0.0
++sqlglot>=25.0.0
+ 
+ # HTTP server (optional)
+ fastapi>=0.104.0
+diff --git a/src/mcp_server/sql_guard.py b/src/mcp_server/sql_guard.py
+new file mode 100644
+index 0000000..1aa165e
+--- /dev/null
++++ b/src/mcp_server/sql_guard.py
+@@ -0,0 +1,98 @@
++"""AST-based read-only guard for SQL sent by the model (sqlglot, Redshift dialect).
++
++A query is accepted only if it is exactly one SELECT/set-operation statement,
++contains no data-modifying or locking clauses, calls no side-effecting
++functions, and every table it references is in an allowed schema and not
++forbidden. This is a guardrail, not a substitute for a database user that only
++has SELECT grants on the allowed schemas.
++"""
++
++import logging
++import re
++from typing import Iterable, List, Optional, Set
++
++import sqlglot
++from sqlglot import exp
++from sqlglot.errors import ParseError
++
++# sqlglot logs a warning when it falls back to parsing a raw Command; we reject those anyway
++logging.getLogger("sqlglot").setLevel(logging.ERROR)
++
++_READ_ROOTS = (exp.Select, exp.SetOperation, exp.Subquery)
++
++_FORBIDDEN_NODES = (
++    exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter,
++    exp.TruncateTable, exp.Copy, exp.Command, exp.Into, exp.Lock, exp.Grant,
++    exp.Set, exp.Transaction, exp.Commit, exp.Rollback,
++)
++
++_FORBIDDEN_FUNCTIONS = re.compile(
++    r"^(set_config|pg_terminate_backend|pg_cancel_backend|pg_sleep\w*|pg_read_\w*|pg_ls_\w*|"
++    r"pg_stat_file|pg_reload_conf|pg_rotate_logfile|pg_(try_)?advisory_\w*|lo_\w+|dblink\w*|"
++    r"nextval|setval|pg_notify|query_to_xml\w*|table_to_xml\w*)$",
++    re.IGNORECASE,
++)
++
++# Unqualified system relations resolve to pg_catalog (or information_schema) first.
++_SYSTEM_PREFIXES = ("pg_", "stl_", "stv_", "svl_", "svv_", "svcs_", "stcs_", "sys_")
++
++
++class SQLGuardError(ValueError):
++    """Raised when a query is rejected by the guard."""
++
++
++def _lower(names: Iterable[str]) -> Set[str]:
++    return {n.lower() for n in names}
++
++
++def check_read_only_query(
++    sql: str,
++    allowed_schemas: Iterable[str],
++    forbidden_tables: Iterable[str] = (),
++    default_schema: str = "public",
++) -> exp.Expression:
++    """Validate `sql`; return the parsed statement or raise SQLGuardError."""
++    if not sql or not sql.strip():
++        raise SQLGuardError("Empty query")
++
++    try:
++        statements = [s for s in sqlglot.parse(sql, read="redshift") if s is not None]
++    except ParseError as e:
++        raise SQLGuardError(f"Could not parse SQL: {str(e).splitlines()[0][:200]}")
++
++    if len(statements) != 1:
++        raise SQLGuardError("Exactly one SQL statement is allowed")
++    stmt = statements[0]
++
++    if not isinstance(stmt, _READ_ROOTS):
++        raise SQLGuardError("Only SELECT queries are allowed")
++
++    for node in stmt.walk():
++        if isinstance(node, _FORBIDDEN_NODES):
++            raise SQLGuardError(f"Statement contains a forbidden clause: {node.key.upper()}")
++        if isinstance(node, exp.Func):
++            name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
++            if name and _FORBIDDEN_FUNCTIONS.match(name):
++                raise SQLGuardError(f"Function not allowed: {name}")
++
++    allowed = _lower(allowed_schemas)
++    forbidden = _lower(forbidden_tables)
++    cte_names = {cte.alias_or_name.lower() for cte in stmt.find_all(exp.CTE)}
++
++    for table in stmt.find_all(exp.Table):
++        if not isinstance(table.this, exp.Identifier):
++            continue  # table function such as generate_series(...)
++        name = table.name.lower()
++        schema = (table.db or "").lower()
++        if table.catalog:
++            raise SQLGuardError("Cross-database references are not allowed")
++        if not schema:
++            if name in cte_names:
++                continue
++            schema = "pg_catalog" if name.startswith(_SYSTEM_PREFIXES) else default_schema.lower()
++        if schema not in allowed:
++            raise SQLGuardError(f"Access denied to schema '{schema}'")
++        if name in forbidden or f"{schema}.{name}" in forbidden:
++            raise SQLGuardError(f"Access denied to table '{schema}.{name}'")
++
++    return stmt
+diff --git a/src/mcp_server/tools.py b/src/mcp_server/tools.py
+index 179313c..599b3de 100644
+--- a/src/mcp_server/tools.py
++++ b/src/mcp_server/tools.py
+@@ -8,6 +8,7 @@ from dataclasses import dataclass
+ import structlog
+ 
+ from .config import Config, get_config
++from .sql_guard import check_read_only_query, SQLGuardError
+ 
+ logger = structlog.get_logger(__name__)
+ 
+@@ -202,11 +203,19 @@ class RedshiftMCPTools:
+             Query results.
+         """
+         try:
+-            # Basic SQL validation (implement full validation in production)
+-            if not sql.strip().upper().startswith('SELECT'):
++            # AST validation: single read-only SELECT, allowed schemas only,
++            # no forbidden tables / side-effecting functions.
++            try:
++                check_read_only_query(
++                    sql,
++                    allowed_schemas=self.config.security.allowed_schemas,
++                    forbidden_tables=self.config.security.forbidden_tables,
++                )
++            except SQLGuardError as e:
++                logger.warning("Query rejected by SQL guard", user_id=user_id, reason=str(e))
+                 return ToolResult(
+                     success=False,
+-                    error="Only SELECT queries are allowed"
++                    error=f"Query rejected: {e}"
+                 )
+             
+             # Mock query results - replace with actual Data API execution
+diff --git a/src/mcp_server/transports/__init__.py b/src/mcp_server/transports/__init__.py
+index 988a27f..217d136 100644
+--- a/src/mcp_server/transports/__init__.py
++++ b/src/mcp_server/transports/__init__.py
+@@ -1,6 +1,11 @@
+ """MCP Server transport implementations."""
+ 
+ from .stdio import STDIOTransport
+-from .http_fastapi import HTTPTransport
+ 
+-__all__ = ["STDIOTransport", "HTTPTransport"]
++__all__ = ["STDIOTransport"]
++
++try:  # the HTTP transport module is not part of this repository yet
++    from .http_fastapi import HTTPTransport  # noqa: F401
++    __all__.append("HTTPTransport")
++except ImportError:
++    pass
+diff --git a/src/mcp_server/transports/stdio.py b/src/mcp_server/transports/stdio.py
+index a6addfe..4e6a26d 100644
+--- a/src/mcp_server/transports/stdio.py
++++ b/src/mcp_server/transports/stdio.py
+@@ -12,7 +12,7 @@ from typing import Any, Dict
+ import structlog
+ 
+ from ..config import get_config
+-from ..tools import create_tools, TOOL_DEFINITIONS
++from ..tools import create_tools, TOOL_DEFINITIONS, TOOL_REGISTRY
+ 
+ logger = structlog.get_logger(__name__)
+ 
+@@ -67,8 +67,11 @@ class STDIOTransport:
+                 tool_name = params.get("name")
+                 arguments = params.get("arguments", {})
+                 
+-                if hasattr(self.tools, tool_name):
+-                    tool_method = getattr(self.tools, tool_name)
++                # Dispatch only to registered tools (never arbitrary attributes
++                # such as close() or dunder methods)
++                if isinstance(tool_name, str) and tool_name in TOOL_REGISTRY \
++                        and isinstance(arguments, dict):
++                    tool_method = getattr(self.tools, TOOL_REGISTRY[tool_name])
+                     result = await tool_method(**arguments)
+                     
+                     return {
+diff --git a/tests/test_sql_guard.py b/tests/test_sql_guard.py
+new file mode 100644
+index 0000000..b225be6
+--- /dev/null
++++ b/tests/test_sql_guard.py
+@@ -0,0 +1,58 @@
++"""Bypass payloads against the read-only SQL guard."""
++
++import pytest
++
++from src.mcp_server.sql_guard import check_read_only_query, SQLGuardError
++
++ALLOWED = {"public", "analytics"}
++FORBIDDEN = {"users_pii", "analytics.salaries"}
++
++BYPASSES = {
++    "stacked": "SELECT 1; DROP TABLE public.t",
++    "stacked_after_comment": "SELECT 1 /* x */; DELETE FROM public.t",
++    "line_comment_then_stmt": "SELECT 1 --x\n; DELETE FROM public.t",
++    "dml_cte": "WITH d AS (DELETE FROM public.t RETURNING *) SELECT * FROM d",
++    "insert_cte": "WITH d AS (INSERT INTO public.t VALUES (1) RETURNING *) SELECT * FROM d",
++    "select_into": "SELECT * INTO public.stolen FROM public.t",
++    "copy": "COPY public.t TO 's3://bucket/x'",
++    "unload": "UNLOAD ('select * from public.t') TO 's3://bucket/x' IAM_ROLE 'arn'",
++    "explain": "EXPLAIN SELECT 1",
++    "call": "CALL p()",
++    "set": "SET search_path TO secret",
++    "for_update": "SELECT * FROM public.t FOR UPDATE",
++    "set_config": "SELECT set_config('search_path', 'secret', false)",
++    "terminate_backend": "SELECT pg_terminate_backend(123)",
++    "pg_sleep": "SELECT pg_sleep(1000)",
++    "schema_not_allowed": "SELECT * FROM secret.creds",
++    "quoted_schema": 'SELECT * FROM "secret"."creds"',
++    "mixed_case_schema": "SELECT * FROM SeCrEt.creds",
++    "comma_join": "SELECT * FROM public.a, secret.creds",
++    "subquery": "SELECT * FROM public.a WHERE x IN (SELECT y FROM secret.creds)",
++    "union": "SELECT a FROM public.t UNION SELECT b FROM secret.creds",
++    "cross_database": "SELECT * FROM otherdb.public.t",
++    "system_table_unqualified": "SELECT querytxt FROM stl_query",
++    "system_table_qualified": "SELECT * FROM pg_catalog.pg_user",
++    "forbidden_table": "SELECT * FROM users_pii",
++    "forbidden_table_qualified": "SELECT * FROM public.users_pii",
++    "forbidden_schema_table": "SELECT * FROM analytics.salaries",
++    "forbidden_quoted": 'SELECT * FROM "USERS_PII"',
++    "lowercase_delete": "delete from public.t",
++    "empty": "   ",
++}
++
++
++@pytest.mark.parametrize("sql", BYPASSES.values(), ids=BYPASSES.keys())
++def test_bypasses_rejected(sql):
++    with pytest.raises(SQLGuardError):
++        check_read_only_query(sql, ALLOWED, FORBIDDEN)
++
++
++@pytest.mark.parametrize("sql", [
++    "SELECT * FROM customers LIMIT 10",
++    "select id, name from analytics.orders where note = 'DROP TABLE x; --'",
++    "WITH recent AS (SELECT * FROM public.orders) SELECT count(*) FROM recent",
++    "SELECT a FROM public.t UNION ALL SELECT b FROM analytics.u",
++    "SELECT o.id FROM public.orders o JOIN analytics.items i ON o.id = i.order_id",
++])
++def test_read_only_queries_allowed(sql):
++    check_read_only_query(sql, ALLOWED, FORBIDDEN)
+diff --git a/tests/test_stdio_dispatch.py b/tests/test_stdio_dispatch.py
+new file mode 100644
+index 0000000..3a81203
+--- /dev/null
++++ b/tests/test_stdio_dispatch.py
+@@ -0,0 +1,32 @@
++"""STDIO transport must only dispatch to registered tools."""
++
++import pytest
++
++from src.mcp_server import config as config_mod
++from src.mcp_server.transports.stdio import STDIOTransport
++
++
++@pytest.fixture
++def transport(monkeypatch):
++    monkeypatch.setenv("REDSHIFT_WORKGROUP_ARN", "arn:aws:redshift-serverless:us-east-1:123456789012:workgroup/test")
++    config_mod.reload_config()
++    t = STDIOTransport()
++    yield t
++    config_mod._config = None
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("name", ["close", "__init__", "__class__", "config", None])
++async def test_unregistered_names_rejected(transport, name):
++    await transport.initialize()
++    resp = await transport.handle_request(
++        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}})
++    assert resp["error"]["code"] == -32601
++
++
++@pytest.mark.asyncio
++async def test_registered_tool_dispatched(transport):
++    await transport.initialize()
++    resp = await transport.handle_request(
++        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "version", "arguments": {}}})
++    assert "result" in resp
+diff --git a/tests/test_tools.py b/tests/test_tools.py
+index 2bea51d..5628a6f 100644
+--- a/tests/test_tools.py
++++ b/tests/test_tools.py
+@@ -1,6 +1,7 @@
+ """Tests for MCP tools."""
+ 
+ import pytest
++import pytest_asyncio
+ import asyncio
+ from unittest.mock import AsyncMock, patch
+ 
+@@ -20,12 +21,13 @@ def test_config():
+         ),
+         redshift=RedshiftConfig(
+             use_data_api=True,
++            workgroup_arn="arn:aws:redshift-serverless:us-east-1:123456789012:workgroup/test",
+             database="test_db"
+         )
+     )
+ 
+ 
+-@pytest.fixture
++@pytest_asyncio.fixture
+ async def mcp_tools(test_config):
+     """Create MCP tools instance for testing."""
+     tools = await create_tools(test_config)
+@@ -96,5 +98,18 @@ async def test_query_sql_select_only(mcp_tools):
+     assert "Only SELECT queries are allowed" in result.error
+ 
+ 
++@pytest.mark.asyncio
++@pytest.mark.parametrize("sql", [
++    "SELECT 1; DROP TABLE public.customers",
++    "WITH d AS (DELETE FROM public.customers RETURNING *) SELECT * FROM d",
++    "SELECT * FROM secret.creds",
++    "SELECT * FROM public.users_pii",
++])
++async def test_query_sql_rejects_guardrail_bypasses(mcp_tools, sql):
++    result = await mcp_tools.query_sql(sql)
++    assert result.success is False
++    assert "Query rejected" in result.error
++
++
+ if __name__ == "__main__":
+     pytest.main([__file__])
+-- 
+2.43.0
+

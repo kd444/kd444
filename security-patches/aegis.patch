@@ -1,0 +1,270 @@
+From a0bd824a68499e2abc928ea4a002515f8869b4f1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 20:56:24 +0000
+Subject: [PATCH] Security fixes: authenticate admin endpoints, restrict CORS,
+ harden image
+
+- Require a shared secret (AEGIS_FORENSICS_WEBHOOK_SECRET, sent as
+  "Authorization: Bearer" or "X-Aegis-Secret") on /internal/reload and
+  /webhook/datadog. Previously anyone could overwrite the system prompt or
+  trigger PR creation with the GitHub PAT. Endpoints fail closed (503) when
+  the secret is not configured.
+- Replace CORS allow_origins=["*"] + allow_credentials with an
+  env-driven allowlist (AEGIS_CORS_ORIGINS, comma-separated).
+- Stop returning raw exception text to clients from /chat, reload,
+  webhook and the LLM client.
+- Run the container as a non-root user.
+- Pass AEGIS_WEBHOOK_SECRET through the Cloud Run deploy workflow.
+- Raise minimum versions of aiohttp, requests, python-dotenv,
+  python-multipart, google-cloud-aiplatform and ddtrace to releases that
+  fix known advisories (pip-audit).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01ChkR8XtnAPFmv9KyaYX7db
+---
+ .github/workflows/deploy.yaml |  1 +
+ Dockerfile                    |  5 +++++
+ aegis/config.py               | 18 ++++++++++++++-
+ aegis/proxy/app.py            | 41 ++++++++++++++++++++++++++---------
+ aegis/proxy/llm_client.py     |  3 ++-
+ pyproject.toml                | 12 +++++-----
+ requirements.txt              | 12 +++++-----
+ 7 files changed, 68 insertions(+), 24 deletions(-)
+
+diff --git a/.github/workflows/deploy.yaml b/.github/workflows/deploy.yaml
+index 2439ec2..0db1ffc 100644
+--- a/.github/workflows/deploy.yaml
++++ b/.github/workflows/deploy.yaml
+@@ -46,6 +46,7 @@ jobs:
+             GOOGLE_API_KEY=${{ secrets.GOOGLE_API_KEY }}
+             GITHUB_TOKEN=${{ secrets.PAT_TOKEN }}
+             GITHUB_REPO=${{ github.repository }}
++            AEGIS_FORENSICS_WEBHOOK_SECRET=${{ secrets.AEGIS_WEBHOOK_SECRET }}
+ 
+       - name: 'Show Output'
+         run: echo ${{ steps.deploy.outputs.url }}
+diff --git a/Dockerfile b/Dockerfile
+index c121dc4..22b426a 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -11,6 +11,11 @@ RUN pip install --no-cache-dir -r requirements.txt
+ COPY aegis ./aegis
+ COPY demo ./demo
+ 
++# Run as an unprivileged user
++RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin aegis \
++    && chown -R aegis:aegis /app
++USER aegis
++
+ # Expose port (Cloud Run will set $PORT)
+ EXPOSE 8000
+ 
+diff --git a/aegis/config.py b/aegis/config.py
+index d27815c..c1e4d86 100644
+--- a/aegis/config.py
++++ b/aegis/config.py
+@@ -74,7 +74,18 @@ class Settings(BaseSettings):
+     # === AEGIS Forensics ===
+     aegis_forensics_host: str = Field(default="0.0.0.0", description="Forensics host")
+     aegis_forensics_port: int = Field(default=8001, description="Forensics port")
+-    aegis_forensics_webhook_secret: Optional[str] = Field(None, description="Webhook secret")
++    aegis_forensics_webhook_secret: Optional[str] = Field(
++        None,
++        description="Shared secret required on /internal/reload and /webhook/datadog "
++                    "(send as 'Authorization: Bearer <secret>' or 'X-Aegis-Secret'). "
++                    "If unset, those endpoints are disabled."
++    )
++
++    # === CORS ===
++    aegis_cors_origins: str = Field(
++        default="",
++        description="Comma-separated list of allowed browser origins (empty = no cross-origin access)"
++    )
+     
+     # === Development ===
+     debug: bool = Field(default=False, description="Debug mode")
+@@ -85,6 +96,11 @@ class Settings(BaseSettings):
+         """Check if GitHub integration is configured."""
+         return bool(self.github_token and self.github_repo)
+     
++    @property
++    def cors_origins(self) -> list:
++        """Parsed list of allowed CORS origins."""
++        return [o.strip() for o in self.aegis_cors_origins.split(",") if o.strip()]
++
+     @property
+     def datadog_base_url(self) -> str:
+         """Get Datadog base URL."""
+diff --git a/aegis/proxy/app.py b/aegis/proxy/app.py
+index db9e8b2..913d310 100644
+--- a/aegis/proxy/app.py
++++ b/aegis/proxy/app.py
+@@ -4,6 +4,7 @@ AEGIS Proxy Application
+ Main FastAPI application that intercepts LLM requests and applies security checks.
+ """
+ 
++import hmac
+ import time
+ import logging
+ import uuid
+@@ -38,15 +39,35 @@ app = FastAPI(
+     version="0.1.0"
+ )
+ 
+-# Add CORS middleware
++# Add CORS middleware (origins come from AEGIS_CORS_ORIGINS; never "*" with credentials)
++_cors_origins = settings.cors_origins
+ app.add_middleware(
+     CORSMiddleware,
+-    allow_origins=["*"],
+-    allow_credentials=True,
+-    allow_methods=["*"],
++    allow_origins=_cors_origins,
++    allow_credentials="*" not in _cors_origins,
++    allow_methods=["GET", "POST"],
+     allow_headers=["*"],
+ )
+ 
++
++def _require_shared_secret(request: Request) -> None:
++    """Reject requests that don't carry the configured shared secret.
++
++    Fails closed: if AEGIS_FORENSICS_WEBHOOK_SECRET is not configured the
++    protected endpoints are disabled.
++    """
++    expected = settings.aegis_forensics_webhook_secret
++    if not expected:
++        raise HTTPException(status_code=503, detail="Endpoint disabled: shared secret not configured")
++
++    provided = request.headers.get("X-Aegis-Secret", "")
++    auth_header = request.headers.get("Authorization", "")
++    if not provided and auth_header.lower().startswith("bearer "):
++        provided = auth_header[7:]
++
++    if not provided or not hmac.compare_digest(provided.encode(), expected.encode()):
++        raise HTTPException(status_code=401, detail="Unauthorized")
++
+ # Initialize components
+ honeypot_engine = HoneypotEngine(canaries=HONEYPOT_CANARIES)
+ semantic_detector = SemanticDriftDetector() if settings.aegis_semantic_drift_enabled else None
+@@ -307,7 +328,7 @@ async def chat(request: ChatRequest):
+         
+     except Exception as e:
+         logger.error(f"[{request_id}] Error processing request: {e}", exc_info=True)
+-        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
++        raise HTTPException(status_code=500, detail=f"Internal error (request_id={request_id})")
+ 
+ 
+ @app.post("/internal/reload")
+@@ -318,9 +339,7 @@ async def reload_config(request: Request):
+     """
+     global current_system_prompt, active_defenses
+     
+-    # Simple auth check
+-    auth_header = request.headers.get("Authorization")
+-    # In production, use proper auth
++    _require_shared_secret(request)
+     
+     try:
+         data = await request.json()
+@@ -341,7 +360,7 @@ async def reload_config(request: Request):
+         
+     except Exception as e:
+         logger.error(f"Config reload failed: {e}")
+-        raise HTTPException(status_code=500, detail=str(e))
++        raise HTTPException(status_code=500, detail="Config reload failed")
+ 
+ 
+ @app.post("/webhook/datadog")
+@@ -350,6 +369,8 @@ async def datadog_webhook(request: Request):
+     REAL WEBHOOK: Receives Alert from Datadog Monitor.
+     Triggers the GitHub PR Creator to patch the vulnerability.
+     """
++    _require_shared_secret(request)
++    
+     try:
+         payload = await request.json()
+         logger.info(f"📥 Received Datadog Webhook: {payload}")
+@@ -383,7 +404,7 @@ async def datadog_webhook(request: Request):
+         
+     except Exception as e:
+         logger.error(f"Webhook processing failed: {e}")
+-        raise HTTPException(status_code=500, detail=str(e))
++        raise HTTPException(status_code=500, detail="Webhook processing failed")
+ 
+ 
+ @app.get("/stats")
+diff --git a/aegis/proxy/llm_client.py b/aegis/proxy/llm_client.py
+index 1768bf1..f4a5e34 100644
+--- a/aegis/proxy/llm_client.py
++++ b/aegis/proxy/llm_client.py
+@@ -36,4 +36,5 @@ Assistant"""
+                 
+         except Exception as e:
+             logger.error(f"[{request_id}] LLM failed: {e}")
+-            return f"Error: {str(e)}"
++            # Don't echo provider error text (may contain config/key details) to the caller
++            return "I'm having trouble generating a response."
+diff --git a/pyproject.toml b/pyproject.toml
+index 8bb3eeb..69b810e 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -15,12 +15,12 @@ dependencies = [
+     "uvicorn[standard]>=0.34.0",
+     "pydantic>=2.10.0",
+     "pydantic-settings>=2.7.0",
+-    "python-dotenv>=1.0.1",
+-    "requests>=2.32.0",
+-    "google-cloud-aiplatform>=1.75.0",
++    "python-dotenv>=1.2.2",
++    "requests>=2.33.0",
++    "google-cloud-aiplatform>=1.133.0",
+     "google-cloud-firestore>=2.20.0",
+     "google-generativeai>=0.3.0",
+-    "ddtrace>=2.18.0",
++    "ddtrace>=4.15.6",
+     "datadog-api-client>=2.30.0",
+     "anthropic>=0.40.0",  # For embeddings fallback
+     "PyGithub>=2.5.0",   # For PR automation
+@@ -28,8 +28,8 @@ dependencies = [
+     "typer>=0.15.0",     # For CLI
+     "numpy>=2.0.0",      # For embeddings
+     "scikit-learn>=1.6.0",  # For clustering
+-    "aiohttp>=3.11.0",   # Async HTTP
+-    "python-multipart>=0.0.20",  # For file uploads
++    "aiohttp>=3.14.4",   # Async HTTP
++    "python-multipart>=0.0.31",  # For file uploads
+ ]
+ 
+ [project.optional-dependencies]
+diff --git a/requirements.txt b/requirements.txt
+index d740416..fa8592d 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -2,17 +2,17 @@ fastapi>=0.115.0
+ uvicorn[standard]>=0.34.0
+ pydantic>=2.10.0
+ pydantic-settings>=2.7.0
+-python-dotenv>=1.0.1
+-requests>=2.32.0
+-google-cloud-aiplatform>=1.75.0
++python-dotenv>=1.2.2
++requests>=2.33.0
++google-cloud-aiplatform>=1.133.0
+ google-cloud-firestore>=2.20.0
+ google-generativeai>=0.3.0
+-ddtrace>=2.18.0
++ddtrace>=4.15.6
+ datadog-api-client>=2.30.0
+ PyGithub>=2.5.0
+ rich>=13.9.0
+ typer>=0.15.0
+ numpy>=2.0.0
+ scikit-learn>=1.6.0
+-aiohttp>=3.11.0
+-python-multipart>=0.0.20
++aiohttp>=3.14.4
++python-multipart>=0.0.31
+-- 
+2.43.0
+

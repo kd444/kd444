@@ -1,0 +1,86 @@
+From 54e881540ca445c932a9f4325b1c99ceb633a0d9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 20:57:36 +0000
+Subject: [PATCH] Security fixes: bind webcam stream to localhost, bump
+ vulnerable deps
+
+- app/main.py: the unauthenticated /video endpoint streams the live
+  webcam feed. Default to 127.0.0.1 instead of 0.0.0.0 and disable
+  auto-reload; both configurable via NV_HOST / NV_PORT / NV_RELOAD.
+- requests 2.31.0 -> 2.33.0 and streamlit 1.26.0 -> 1.54.0 to fix known
+  advisories (pip-audit).
+- Add a .gitignore covering .env files, kaggle.json and key files.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01ChkR8XtnAPFmv9KyaYX7db
+---
+ .gitignore                                 | 16 ++++++++++++++++
+ app/main.py                                |  9 ++++++++-
+ app/requirements.txt                       |  2 +-
+ models/clothing_detection/requirements.txt |  4 ++--
+ 4 files changed, 27 insertions(+), 4 deletions(-)
+ create mode 100644 .gitignore
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..b4c90dd
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,16 @@
++# Secrets / credentials
++.env
++.env.*
++kaggle.json
++*.pem
++*.key
++
++# Python
++__pycache__/
++*.py[cod]
++.venv/
++venv/
++
++# Local data / outputs
++kaggle_data/
++runs/
+diff --git a/app/main.py b/app/main.py
+index f7b333b..ddfab49 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -625,4 +625,11 @@ def video_feed():
+ 
+ if __name__ == '__main__':
+     import uvicorn
+-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
++    # Bind to localhost by default: this endpoint streams the live webcam feed
++    # without authentication. Set NV_HOST=0.0.0.0 only on a trusted network.
++    uvicorn.run(
++        "main:app",
++        host=os.getenv("NV_HOST", "127.0.0.1"),
++        port=int(os.getenv("NV_PORT", "8000")),
++        reload=os.getenv("NV_RELOAD", "false").lower() == "true",
++    )
+diff --git a/app/requirements.txt b/app/requirements.txt
+index 40cb35f..054c692 100644
+--- a/app/requirements.txt
++++ b/app/requirements.txt
+@@ -5,4 +5,4 @@ torchvision==0.17.2
+ opencv-python==4.8.1.78
+ numpy==1.24.4
+ pandas==2.2.2
+-requests==2.31.0
++requests==2.33.0
+diff --git a/models/clothing_detection/requirements.txt b/models/clothing_detection/requirements.txt
+index 83f6e34..aef6920 100644
+--- a/models/clothing_detection/requirements.txt
++++ b/models/clothing_detection/requirements.txt
+@@ -1,3 +1,3 @@
+-requests==2.31.0
+-streamlit==1.26.0
++requests==2.33.0
++streamlit==1.54.0
+ ultralytics==8.0.173
+\ No newline at end of file
+-- 
+2.43.0
+

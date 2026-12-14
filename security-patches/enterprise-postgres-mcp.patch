@@ -1,0 +1,1179 @@
+From 6e57d887b83d6802db55439ca9e83f50d946ce2a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 21:00:23 +0000
+Subject: [PATCH] Security fixes: enforce read-only in the database, close
+ validator bypasses, fix HTTP auth
+
+- Run every tool query inside a transaction (READ ONLY for SELECT-only roles)
+  so SET LOCAL ROLE mcp_readonly, row_security, statement_timeout and
+  app.tenant_id actually apply. Previously SET LOCAL ran outside a
+  transaction block and was a no-op: RLS tenant isolation, the role switch and
+  timeouts were never in effect. Settings are now bound via set_config($n).
+- SQL validator: real lexer for strings (E'', $tag$), quoted identifiers,
+  comments and multiple statements; block SELECT INTO, DML anywhere in the
+  statement (data-modifying CTEs, FOR UPDATE), and side-effecting function
+  families (set_config, pg_read_*, lo_*, pg_sleep*, dblink*, *_to_xml,
+  advisory locks, nextval/setval, ...). Extract every FROM/JOIN relation
+  (comma lists, quoted names, "schema . table", pg_* -> pg_catalog) so the
+  schema allowlist can't be skipped.
+- HTTP auth: per-request identity in context variables instead of shared
+  attributes on the server; new fail-closed MCPAuthMiddleware wraps the outer
+  app (FastAPI middleware previously ran after the request on the wrong app,
+  and requests without a token reused the previous caller's identity).
+- JWT: switch from python-jose (unfixed CVEs) to PyJWT, require exp,
+  optional audience check, refuse placeholder/short HMAC secrets.
+- db.count: reject non-identifier view/filter names (SQL injection).
+- DBA tools enforce the role's tool allowlist.
+- docker-compose: bind ports to 127.0.0.1, require MCP_JWT_SECRET_KEY from
+  the environment; fix Dockerfile healthcheck; pin mcp<2 (code uses FastMCP).
+- Tests for each bypass, auth isolation and DB-enforced read-only
+  (tests/test_db_integration.py runs when TEST_DATABASE_URI is set).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01ChkR8XtnAPFmv9KyaYX7db
+---
+ .gitignore                    |   1 +
+ Dockerfile                    |   2 +-
+ README.md                     |   2 +-
+ SETUP_COMMANDS.md             |   2 +-
+ app_django_asgi.py            |  27 +----
+ app_fastapi.py                |  39 ++----
+ auth.py                       |  27 ++++-
+ config.py                     |   1 +
+ docker-compose.yml            |  10 +-
+ http_auth.py                  |  56 +++++++++
+ pyproject.toml                |   4 +-
+ server.py                     |  95 ++++++++++++---
+ sql_security.py               | 218 ++++++++++++++++++++++++++++++----
+ tests/conftest.py             |  11 ++
+ tests/test_auth_and_server.py | 113 ++++++++++++++++++
+ tests/test_db_integration.py  |  56 +++++++++
+ tests/test_sql_security.py    |  70 +++++++++++
+ 17 files changed, 631 insertions(+), 103 deletions(-)
+ create mode 100644 http_auth.py
+ create mode 100644 tests/conftest.py
+ create mode 100644 tests/test_auth_and_server.py
+ create mode 100644 tests/test_db_integration.py
+ create mode 100644 tests/test_sql_security.py
+
+diff --git a/.gitignore b/.gitignore
+index 44a6ff5..cf0ff19 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -72,6 +72,7 @@ htmlcov/
+ # Development artifacts
+ *_SUMMARY.md
+ test_*.py
++!tests/test_*.py
+ *_tester.py
+ cursor_mcp_config_comprehensive.json
+ 
+diff --git a/Dockerfile b/Dockerfile
+index e22fd6f..1748c6f 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -34,7 +34,7 @@ USER app
+ 
+ # Health check
+ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+-    CMD python -c "import asyncio, asyncpg; asyncio.run(asyncpg.connect(os.environ['MCP_DATABASE_URI']).close())" || exit 1
++    CMD python -c "import os, asyncio, asyncpg; asyncio.run(asyncpg.connect(os.environ['MCP_DATABASE_URI']).close())" || exit 1
+ 
+ # Expose port
+ EXPOSE 8000
+diff --git a/README.md b/README.md
+index 9cf2ba6..6419695 100644
+--- a/README.md
++++ b/README.md
+@@ -94,7 +94,7 @@ python3 -m venv venv
+ source venv/bin/activate
+ 
+ # 3. Install dependencies
+-pip install mcp asyncpg pydantic pydantic-settings fastapi "uvicorn[standard]" starlette "python-jose[cryptography]" httpx structlog pyyaml python-multipart typing-extensions
++pip install mcp asyncpg pydantic pydantic-settings fastapi "uvicorn[standard]" starlette "PyJWT[crypto]" httpx structlog pyyaml python-multipart typing-extensions
+ 
+ # 4. Set up environment file
+ cp env.example .env
+diff --git a/SETUP_COMMANDS.md b/SETUP_COMMANDS.md
+index c78c5e6..c7fbf09 100644
+--- a/SETUP_COMMANDS.md
++++ b/SETUP_COMMANDS.md
+@@ -30,7 +30,7 @@ python3 -m venv venv
+ source venv/bin/activate
+ 
+ # Install all required dependencies
+-pip install mcp asyncpg pydantic pydantic-settings fastapi "uvicorn[standard]" starlette "python-jose[cryptography]" httpx structlog pyyaml python-multipart typing-extensions
++pip install mcp asyncpg pydantic pydantic-settings fastapi "uvicorn[standard]" starlette "PyJWT[crypto]" httpx structlog pyyaml python-multipart typing-extensions
+ ```
+ 
+ ### 3. Environment Configuration
+diff --git a/app_django_asgi.py b/app_django_asgi.py
+index 5ec144b..7a5bd31 100644
+--- a/app_django_asgi.py
++++ b/app_django_asgi.py
+@@ -37,35 +37,14 @@ except ImportError:
+ 
+ from server import ProductionMCPServer
+ from auth import auth_manager, AuthError
++from http_auth import MCPAuthMiddleware
+ 
+ # Create MCP server instance
+ mcp_server = ProductionMCPServer()
+ 
+-class MCPAuthMiddleware(BaseHTTPMiddleware):
+-    """Middleware to handle MCP authentication for Django integration"""
+-    
+-    async def dispatch(self, request: Request, call_next):
+-        """Handle MCP requests with proper authentication"""
+-        
+-        # For MCP requests, set up authentication context
+-        if request.url.path.startswith("/mcp"):
+-            auth_header = request.headers.get("authorization")
+-            if auth_header:
+-                try:
+-                    # Set auth context on MCP server
+-                    auth_context = await auth_manager.authenticate_http(auth_header)
+-                    mcp_server.auth_context = auth_context
+-                    mcp_server.client_id = f"django_http_{auth_context.user_id}_{time.time()}"
+-                    mcp_server.transport = "http"
+-                except AuthError:
+-                    pass  # Let MCP server handle auth errors
+-        
+-        response = await call_next(request)
+-        return response
+-
+-# Create middleware stack
++# Authenticate every /mcp request (fail closed, per-request identity)
+ middleware = [
+-    Middleware(MCPAuthMiddleware)
++    Middleware(MCPAuthMiddleware, mcp_server=mcp_server, client_prefix="django_http")
+ ]
+ 
+ # Create the main ASGI application
+diff --git a/app_fastapi.py b/app_fastapi.py
+index 3b246e1..7ffffda 100644
+--- a/app_fastapi.py
++++ b/app_fastapi.py
+@@ -6,6 +6,7 @@ Shows how to mount the MCP server under a FastAPI application
+ from fastapi import FastAPI, HTTPException, Depends, Request
+ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+ from starlette.applications import Starlette
++from starlette.middleware import Middleware
+ from starlette.routing import Mount
+ import asyncio
+ import time
+@@ -13,6 +14,7 @@ from typing import Optional
+ 
+ from server import ProductionMCPServer
+ from auth import auth_manager, AuthError
++from http_auth import MCPAuthMiddleware
+ from config import config
+ 
+ # Create FastAPI app
+@@ -67,33 +69,16 @@ async def protected_endpoint(current_user = Depends(get_current_user)):
+         }
+     }
+ 
+-# Middleware to set auth context for MCP requests
+-@api_app.middleware("http")
+-async def mcp_auth_middleware(request: Request, call_next):
+-    """Middleware to handle MCP authentication"""
+-    response = await call_next(request)
+-    
+-    # For MCP requests, set up authentication context
+-    if request.url.path.startswith("/mcp"):
+-        # Extract auth header
+-        auth_header = request.headers.get("authorization")
+-        if auth_header:
+-            try:
+-                # Set auth context on MCP server
+-                auth_context = await auth_manager.authenticate_http(auth_header)
+-                mcp_server.auth_context = auth_context
+-                mcp_server.client_id = f"http_{auth_context.user_id}_{time.time()}"
+-                mcp_server.transport = "http"
+-            except AuthError:
+-                pass  # Let MCP server handle auth errors
+-    
+-    return response
+-
+-# Create the main application with MCP mounted
+-app = Starlette(routes=[
+-    Mount("/mcp", app=mcp_server.app),  # Mount MCP at /mcp
+-    Mount("/", app=api_app),            # Mount FastAPI at root
+-])
++# Create the main application with MCP mounted.
++# MCPAuthMiddleware wraps the *outer* app so every /mcp request is authenticated
++# before it reaches the MCP server (requests without a valid token get 401).
++app = Starlette(
++    routes=[
++        Mount("/mcp", app=mcp_server.app),  # Mount MCP at /mcp
++        Mount("/", app=api_app),            # Mount FastAPI at root
++    ],
++    middleware=[Middleware(MCPAuthMiddleware, mcp_server=mcp_server, client_prefix="http")],
++)
+ 
+ # Alternative: Direct mount in FastAPI (simpler but less flexible)
+ # api_app.mount("/mcp", mcp_server.app)
+diff --git a/auth.py b/auth.py
+index af563b1..8765224 100644
+--- a/auth.py
++++ b/auth.py
+@@ -8,7 +8,7 @@ import json
+ import time
+ from typing import Optional, Dict, Any, Union
+ from uuid import UUID
+-from jose import jwt
++import jwt  # PyJWT
+ import httpx
+ from pydantic import BaseModel, Field
+ import structlog
+@@ -17,6 +17,10 @@ from config import config
+ 
+ logger = structlog.get_logger()
+ 
++# Placeholder secrets shipped in docs/compose files; never accept them.
++_PLACEHOLDER_SECRET_MARKERS = ("your_jwt_secret", "change_me", "changeme", "secret_key_here")
++_MIN_HMAC_SECRET_BYTES = 32
++
+ 
+ class AuthContext(BaseModel):
+     """Authentication context for MCP requests"""
+@@ -80,9 +84,8 @@ class JWTVerifier:
+             # Find key in JWKS
+             for key in jwks.get("keys", []):
+                 if key.get("kid") == kid:
+-                    # Convert JWK to PEM format (simplified)
+                     if key.get("kty") == "RSA":
+-                        return jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key))
++                        return jwt.PyJWK.from_dict(key, algorithm="RS256").key
+                     else:
+                         raise AuthError(f"Unsupported key type: {key.get('kty')}")
+             
+@@ -104,16 +107,26 @@ class JWTVerifier:
+                 # Use static secret
+                 if not config.jwt_secret_key:
+                     raise AuthError("JWT secret key not configured")
+-                signing_key = config.jwt_secret_key
++                secret = config.jwt_secret_key
++                if (len(secret.encode()) < _MIN_HMAC_SECRET_BYTES or
++                        any(m in secret.lower() for m in _PLACEHOLDER_SECRET_MARKERS)):
++                    raise AuthError(
++                        "JWT secret key is a placeholder or shorter than 32 bytes; "
++                        "configure a strong random MCP_JWT_SECRET_KEY"
++                    )
++                if not config.jwt_algorithm.upper().startswith("HS"):
++                    raise AuthError("Static secret requires an HS* JWT algorithm")
++                signing_key = secret
+                 algorithm = config.jwt_algorithm
+             
+-            # Verify token
++            # Verify token (signature, exp required, iss if configured)
+             claims = jwt.decode(
+                 token,
+                 signing_key,
+                 algorithms=[algorithm],
+                 issuer=config.jwt_issuer,
+-                options={"verify_exp": True}
++                audience=config.jwt_audience,
++                options={"require": ["exp"], "verify_aud": bool(config.jwt_audience)}
+             )
+             
+             logger.info("JWT verified successfully", sub=claims.get("sub"))
+@@ -123,6 +136,8 @@ class JWTVerifier:
+             raise AuthError("Token has expired")
+         except jwt.InvalidTokenError as e:
+             raise AuthError(f"Invalid token: {e}")
++        except AuthError:
++            raise
+         except Exception as e:
+             logger.error("JWT verification failed", error=str(e))
+             raise AuthError(f"Token verification failed: {e}")
+diff --git a/config.py b/config.py
+index 0e04194..5518508 100644
+--- a/config.py
++++ b/config.py
+@@ -39,6 +39,7 @@ class Config(BaseSettings):
+     jwt_secret_key: Optional[str] = Field(None, description="JWT signing key for HTTP auth")
+     jwt_algorithm: str = Field("HS256", description="JWT algorithm")
+     jwt_issuer: Optional[str] = Field(None, description="Expected JWT issuer")
++    jwt_audience: Optional[str] = Field(None, description="Expected JWT audience (verified when set)")
+     jwks_url: Optional[str] = Field(None, description="JWKS URL for JWT verification")
+     
+     # Stdio Authentication (local dev)
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 1a3630d..44530e6 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -8,7 +8,7 @@ services:
+             POSTGRES_USER: postgres
+             POSTGRES_PASSWORD: password
+         ports:
+-            - "5432:5432"
++            - "127.0.0.1:5432:5432" # local only: dev password below
+         volumes:
+             - postgres_data:/var/lib/postgresql/data
+             - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+@@ -43,9 +43,9 @@ services:
+             MCP_LOG_LEVEL: INFO
+             MCP_AUDIT_ENABLED: "true"
+             MCP_METRICS_ENABLED: "true"
+-            MCP_JWT_SECRET_KEY: your_jwt_secret_key_here
++            MCP_JWT_SECRET_KEY: ${MCP_JWT_SECRET_KEY:?set a strong random MCP_JWT_SECRET_KEY (>=32 bytes)}
+         ports:
+-            - "8000:8000"
++            - "127.0.0.1:8000:8000"
+         volumes:
+             - ./queries.yaml:/app/queries.yaml:ro
+             - ./logs:/app/logs
+@@ -74,9 +74,9 @@ services:
+         environment:
+             MCP_DATABASE_URI: postgresql://mcp_readonly:readonly_password@postgres:5432/enterprise_db
+             MCP_QUERY_REGISTRY_PATH: queries.yaml
+-            MCP_JWT_SECRET_KEY: your_jwt_secret_key_here
++            MCP_JWT_SECRET_KEY: ${MCP_JWT_SECRET_KEY:?set a strong random MCP_JWT_SECRET_KEY (>=32 bytes)}
+         ports:
+-            - "8001:8000"
++            - "127.0.0.1:8001:8000"
+         volumes:
+             - ./queries.yaml:/app/queries.yaml:ro
+         depends_on:
+diff --git a/http_auth.py b/http_auth.py
+new file mode 100644
+index 0000000..e8d1645
+--- /dev/null
++++ b/http_auth.py
+@@ -0,0 +1,56 @@
++"""
++ASGI middleware that authenticates every MCP HTTP request (fail closed).
++
++The authenticated identity is stored in a context variable on the server (see
++ProductionMCPServer.auth_context), so it is scoped to the request/session that
++presented the token and never leaks to other callers.
++"""
++
++import time
++from typing import Any, Callable
++
++from starlette.responses import JSONResponse
++
++from auth import auth_manager, AuthError
++
++
++class MCPAuthMiddleware:
++    """Require a valid Bearer JWT on every request under `path_prefix`."""
++
++    def __init__(self, app: Callable, mcp_server: Any, path_prefix: str = "/mcp",
++                 client_prefix: str = "http"):
++        self.app = app
++        self.mcp_server = mcp_server
++        self.path_prefix = path_prefix.rstrip("/")
++        self.client_prefix = client_prefix
++
++    def _is_mcp_path(self, path: str) -> bool:
++        return path == self.path_prefix or path.startswith(self.path_prefix + "/")
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http" or not self._is_mcp_path(scope.get("path", "")):
++            await self.app(scope, receive, send)
++            return
++
++        auth_header = None
++        for name, value in scope.get("headers", []):
++            if name == b"authorization":
++                auth_header = value.decode("latin-1")
++                break
++
++        try:
++            auth_context = await auth_manager.authenticate_http(auth_header)
++        except AuthError:
++            response = JSONResponse(
++                {"error": "unauthorized"},
++                status_code=401,
++                headers={"WWW-Authenticate": "Bearer"},
++            )
++            await response(scope, receive, send)
++            return
++
++        # Context-local: visible to this request (and any MCP session task it starts)
++        self.mcp_server.auth_context = auth_context
++        self.mcp_server.client_id = f"{self.client_prefix}_{auth_context.user_id}"
++        self.mcp_server.transport = "http"
++        await self.app(scope, receive, send)
+diff --git a/pyproject.toml b/pyproject.toml
+index da2e3a0..63971b3 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -13,14 +13,14 @@ readme = "README.md"
+ license = {text = "MIT"}
+ requires-python = ">=3.12"
+ dependencies = [
+-    "mcp>=1.5.0",
++    "mcp>=1.5.0,<2",
+     "asyncpg>=0.29.0",
+     "pydantic>=2.8.0",
+     "pydantic-settings>=2.5.0",
+     "fastapi>=0.110.0",
+     "uvicorn[standard]>=0.30.0",
+     "starlette>=0.37.0",
+-    "python-jose[cryptography]>=3.3.0",
++    "PyJWT[crypto]>=2.10.1",
+     "httpx>=0.27.0",
+     "structlog>=24.1.0",
+     "pyyaml>=6.0.1",
+diff --git a/server.py b/server.py
+index d354a68..21bf517 100644
+--- a/server.py
++++ b/server.py
+@@ -8,6 +8,8 @@ import asyncio
+ import time
+ import csv
+ import io
++import re
++from contextvars import ContextVar
+ from typing import Dict, Any, List, Optional, Union, Literal
+ from uuid import UUID
+ import asyncpg
+@@ -27,6 +29,16 @@ from sql_security import sql_validator, SQLAnalysis, ThreatLevel
+ 
+ logger = structlog.get_logger()
+ 
++# Per-request/per-session identity. These must NOT be plain attributes on the
++# shared server object: with HTTP transport that would let one caller's request
++# run with another caller's identity and tenant.
++_auth_context_var: ContextVar[Optional[AuthContext]] = ContextVar("mcp_auth_context", default=None)
++_user_context_var: ContextVar[Optional[UserContext]] = ContextVar("mcp_user_context", default=None)
++_client_id_var: ContextVar[Optional[str]] = ContextVar("mcp_client_id", default=None)
++
++# Simple (optionally schema-qualified) identifier, used where identifiers are interpolated
++_SAFE_IDENTIFIER_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$')
++
+ # DBA Mode flag - enables advanced DBA tools in development
+ DBA_MODE = config.dba_mode
+ 
+@@ -178,9 +190,6 @@ class ProductionMCPServer:
+     def __init__(self):
+         self.app = FastMCP("PostgreSQL Production MCP")
+         self.db_pool: Optional[asyncpg.Pool] = None
+-        self.auth_context: Optional[AuthContext] = None
+-        self.user_context: Optional[UserContext] = None
+-        self.client_id: Optional[str] = None
+         self.transport: str = "unknown"
+         
+         # Register all MCP tools
+@@ -189,6 +198,32 @@ class ProductionMCPServer:
+         logger.info("Production MCP Server initialized with RBAC and enhanced security")
+         # We'll initialize manually when needed
+     
++    # Identity accessors backed by context variables (see _auth_context_var)
++    @property
++    def auth_context(self) -> Optional[AuthContext]:
++        return _auth_context_var.get()
++    
++    @auth_context.setter
++    def auth_context(self, value: Optional[AuthContext]) -> None:
++        _auth_context_var.set(value)
++        _user_context_var.set(None)
++    
++    @property
++    def user_context(self) -> Optional[UserContext]:
++        return _user_context_var.get()
++    
++    @user_context.setter
++    def user_context(self, value: Optional[UserContext]) -> None:
++        _user_context_var.set(value)
++    
++    @property
++    def client_id(self) -> Optional[str]:
++        return _client_id_var.get()
++    
++    @client_id.setter
++    def client_id(self, value: Optional[str]) -> None:
++        _client_id_var.set(value)
++    
+     async def _startup(self) -> None:
+         """Initialize database connection pool"""
+         try:
+@@ -275,7 +310,7 @@ class ProductionMCPServer:
+         """Ensure user context is available with RBAC"""
+         auth_ctx = await self._ensure_authenticated()
+         
+-        if not self.user_context:
++        if not self.user_context or self.user_context.tenant_id != str(auth_ctx.tenant_id):
+             # Create user context from auth context
+             # Default to READONLY role if not specified
+             user_role = UserRole.READONLY
+@@ -309,6 +344,13 @@ class ProductionMCPServer:
+         
+         return rbac_manager.check_tool_access(self.user_context, tool_name)
+     
++    async def _require_tool(self, tool_name: str) -> UserContext:
++        """Enforce the role's MCP tool allowlist (fail closed)"""
++        user_ctx = await self._ensure_user_context()
++        if not rbac_manager.check_tool_access(user_ctx, tool_name):
++            raise AuthError(f"Tool {tool_name} not permitted for role {user_ctx.role.value}")
++        return user_ctx
++    
+     async def _execute_with_security(
+         self,
+         query: str,
+@@ -354,18 +396,27 @@ class ProductionMCPServer:
+         # Apply row limits based on user role
+         row_limit = rbac_manager.apply_row_limits(user_ctx, config.max_rows)
+         
+-        async with self.db_pool.acquire() as conn:
+-            # Apply security settings
+-            await conn.execute("SET LOCAL role mcp_readonly")
++        # Roles that may only read get a READ ONLY transaction and the read-only DB
++        # role, so the database enforces read-only even if the SQL checks above miss
++        # something.
++        read_only = not (allowed_operations & {"INSERT", "UPDATE", "DELETE"})
++        
++        async with self.db_pool.acquire() as conn, conn.transaction(readonly=read_only):
++            # SET LOCAL / set_config(..., true) only last for this transaction, so they
++            # must run inside it (outside a transaction block they are no-ops).
++            if read_only:
++                await conn.execute("SET LOCAL ROLE mcp_readonly")
+             await conn.execute("SET LOCAL row_security = on")
+-            await conn.execute(f"SET LOCAL statement_timeout = '{config.statement_timeout_ms}ms'")
+-            await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{config.idle_timeout_ms}ms'")
+-            
+-            # Set tenant context
+-            await conn.execute(f"SET LOCAL app.tenant_id = '{user_ctx.tenant_id}'")
+-            
+-            # Set role context
+-            await conn.execute(f"SET LOCAL app.user_role = '{user_ctx.role.value}'")
++            await conn.execute(
++                "SELECT set_config('statement_timeout', $1, true), "
++                "set_config('idle_in_transaction_session_timeout', $2, true), "
++                "set_config('app.tenant_id', $3, true), "
++                "set_config('app.user_role', $4, true)",
++                f"{int(config.statement_timeout_ms)}ms",
++                f"{int(config.idle_timeout_ms)}ms",
++                str(UUID(str(user_ctx.tenant_id))),
++                user_ctx.role.value,
++            )
+             
+             # Execute query based on fetch mode
+             if fetch_mode == "all":
+@@ -699,6 +750,11 @@ class ProductionMCPServer:
+             if not await rate_limiter.check_rate_limit(self.client_id or "unknown"):
+                 raise RuntimeError("Rate limit exceeded")
+             
++            # Identifiers cannot be bound as parameters: allow simple names only
++            for ident in [params.view, *(params.filter or {}).keys()]:
++                if not isinstance(ident, str) or not _SAFE_IDENTIFIER_RE.match(ident):
++                    raise ValueError(f"Invalid identifier: {str(ident)[:64]!r}")
++            
+             # Build count query
+             base_query = f"SELECT COUNT(*) as count FROM {params.view}"
+             where_conditions = ["tenant_id = current_setting('app.tenant_id', true)::uuid"]
+@@ -839,6 +895,7 @@ class ProductionMCPServer:
+         """List all database schemas (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.list_schemas")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+@@ -863,6 +920,7 @@ class ProductionMCPServer:
+         """List database objects in a schema (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.list_objects")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+@@ -900,6 +958,7 @@ class ProductionMCPServer:
+         """Get detailed information about a database object (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.get_object_details")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+@@ -942,6 +1001,7 @@ class ProductionMCPServer:
+         """Execute SQL with advanced safety checks (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.execute_sql")
+         
+         user_ctx = await self._ensure_user_context()
+         
+@@ -1006,6 +1066,7 @@ class ProductionMCPServer:
+         """Get execution plan for a query (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.explain_query")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+@@ -1033,6 +1094,7 @@ class ProductionMCPServer:
+         """Get top queries from pg_stat_statements (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.get_top_queries")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+@@ -1083,6 +1145,7 @@ class ProductionMCPServer:
+         """Analyze workload and recommend indexes (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.analyze_workload_indexes")
+         
+         # This is a simplified version - in production you'd implement the full DTA algorithm
+         return {
+@@ -1103,6 +1166,7 @@ class ProductionMCPServer:
+         """Analyze specific queries and recommend indexes (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.analyze_query_indexes")
+         
+         if len(params.queries) > 10:
+             return {"error": "Maximum 10 queries allowed for analysis"}
+@@ -1133,6 +1197,7 @@ class ProductionMCPServer:
+         """Comprehensive database health analysis (DBA mode only)"""
+         if not DBA_MODE:
+             return {"error": "DBA tools are disabled in production mode"}
++        await self._require_tool("dba.analyze_db_health")
+         
+         auth_ctx = await self._ensure_authenticated()
+         
+diff --git a/sql_security.py b/sql_security.py
+index 41be8a6..9493e63 100644
+--- a/sql_security.py
++++ b/sql_security.py
+@@ -102,6 +102,22 @@ class SQLSecurityValidator:
+             'version', 'pg_backend_pid', 'inet_client_addr'
+         }
+         
++        # Function families with side effects, file/network access, DoS or
++        # settings changes (matched as identifiers followed by "(").
++        self.dangerous_function_patterns = [
++            r'pg_read_\w*', r'pg_ls_\w*', r'pg_stat_file', r'pg_file_\w*',
++            r'pg_reload_conf', r'pg_rotate_logfile', r'pg_cancel_backend',
++            r'pg_terminate_backend', r'pg_(?:try_)?advisory_\w*', r'pg_sleep\w*',
++            r'pg_notify', r'pg_logical_\w*', r'pg_replication_\w*', r'pg_create_\w*',
++            r'pg_drop_\w*', r'pg_switch_wal', r'pg_promote', r'pg_stat_reset\w*',
++            r'pg_stat_statements_reset', r'pg_import_system_collations',
++            r'lo_\w+', r'dblink\w*', r'set_config', r'nextval', r'setval',
++            r'(?:query|cursor|table|schema|database)_to_xml\w*',
++        ]
++        self.compiled_dangerous_functions = [
++            re.compile(rf'\b{p}\s*\(', re.IGNORECASE) for p in self.dangerous_function_patterns
++        ]
++        
+         # SQL injection patterns
+         self.injection_patterns = [
+             # Union-based injection
+@@ -157,11 +173,40 @@ class SQLSecurityValidator:
+         if allowed_operations is None:
+             allowed_operations = {"SELECT"}
+         
+-        sql_clean = self._normalize_sql(sql)
+-        violations = []
+-        
++        sql_clean, lexical_problems = self._lex_sql(sql)
++        violations = [
++            SecurityViolation(
++                threat_level=ThreatLevel.CRITICAL,
++                violation_type="LEXICAL_VIOLATION",
++                description=problem,
++                sql_fragment=sql[:50]
++            )
++            for problem in lexical_problems
++        ]
++
+         # Determine statement type
+         statement_type = self._get_statement_type(sql_clean)
++
++        # Data-modifying keywords anywhere in the statement (e.g. a data-modifying
++        # CTE, SELECT ... FOR UPDATE) must also be allowed for this user.
++        for op in ("INSERT", "UPDATE", "DELETE", "MERGE"):
++            if op not in allowed_operations and re.search(rf'\b{op}\b', sql_clean, re.IGNORECASE):
++                violations.append(SecurityViolation(
++                    threat_level=ThreatLevel.CRITICAL,
++                    violation_type="UNAUTHORIZED_OPERATION",
++                    description=f"Operation {op} not allowed",
++                    sql_fragment=op
++                ))
++
++        # SELECT ... INTO creates a table
++        if statement_type in (SQLStatementType.SELECT, SQLStatementType.UNKNOWN) and \
++                re.search(r'\binto\b', sql_clean, re.IGNORECASE):
++            violations.append(SecurityViolation(
++                threat_level=ThreatLevel.CRITICAL,
++                violation_type="SELECT_INTO",
++                description="SELECT ... INTO is not allowed",
++                sql_fragment="INTO"
++            ))
+         
+         # Check if operation is allowed
+         if statement_type.value not in allowed_operations:
+@@ -209,14 +254,100 @@ class SQLSecurityValidator:
+     
+     def _normalize_sql(self, sql: str) -> str:
+         """Normalize SQL for analysis"""
+-        # Remove extra whitespace
+-        sql = re.sub(r'\s+', ' ', sql.strip())
+-        
+-        # Remove string literals to avoid false positives
+-        sql = re.sub(r"'[^']*'", "'STRING'", sql)
+-        sql = re.sub(r'"[^"]*"', '"STRING"', sql)
+-        
+-        return sql
++        return self._lex_sql(sql)[0]
++
++    _IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*')
++    _DOLLAR_TAG_RE = re.compile(r'\$([A-Za-z_][A-Za-z0-9_]*)?\$')
++
++    def _lex_sql(self, sql: str) -> Tuple[str, List[str]]:
++        """Lex SQL the way PostgreSQL does, so checks cannot be hidden in literals.
++
++        - string literals ('..', E'..', $tag$..$tag$) become 'STRING'
++        - simple quoted identifiers ("Foo") are unquoted so allowlists see them
++        - comments, extra statements, unicode escapes and odd identifiers are
++          reported as problems (fail closed)
++        """
++        problems: List[str] = []
++        out: List[str] = []
++        i, n = 0, len(sql)
++        while i < n:
++            c = sql[i]
++            nxt = sql[i + 1] if i + 1 < n else ''
++            if c == '-' and nxt == '-':
++                problems.append("SQL comments are not allowed")
++                j = sql.find('\n', i)
++                i = n if j == -1 else j
++                out.append(' ')
++            elif c == '/' and nxt == '*':
++                problems.append("SQL comments are not allowed")
++                depth, i = 1, i + 2
++                while i < n and depth:
++                    if sql.startswith('/*', i):
++                        depth, i = depth + 1, i + 2
++                    elif sql.startswith('*/', i):
++                        depth, i = depth - 1, i + 2
++                    else:
++                        i += 1
++                out.append(' ')
++            elif c == "'":
++                prev = sql[i - 1] if i else ''
++                prev2 = sql[i - 2] if i > 1 else ''
++                if prev == '&' and prev2 in 'uU':
++                    problems.append("Unicode escape strings are not allowed")
++                backslash = prev in 'eE' and not (prev2.isalnum() or prev2 == '_')
++                i += 1
++                closed = False
++                while i < n:
++                    if backslash and sql[i] == '\\':
++                        i += 2
++                        continue
++                    if sql[i] == "'":
++                        if i + 1 < n and sql[i + 1] == "'":
++                            i += 2
++                            continue
++                        closed = True
++                        i += 1
++                        break
++                    i += 1
++                if not closed:
++                    problems.append("Unterminated string literal")
++                out.append("'STRING'")
++            elif c == '"':
++                if i > 1 and sql[i - 1] == '&' and sql[i - 2] in 'uU':
++                    problems.append("Unicode escape identifiers are not allowed")
++                j = sql.find('"', i + 1)
++                if j == -1:
++                    problems.append("Unterminated quoted identifier")
++                    break
++                ident = sql[i + 1:j]
++                if not self._IDENT_RE.fullmatch(ident):
++                    problems.append(f"Unsupported quoted identifier: {ident[:30]!r}")
++                out.append(ident)
++                i = j + 1
++            elif c == '$' and (m := self._DOLLAR_TAG_RE.match(sql, i)) and \
++                    not (i and (sql[i - 1].isalnum() or sql[i - 1] == '_')):
++                tag = m.group(0)
++                j = sql.find(tag, m.end())
++                if j == -1:
++                    problems.append("Unterminated dollar-quoted string")
++                    break
++                out.append("'STRING'")
++                i = j + len(tag)
++            elif c == ';':
++                if sql[i + 1:].strip():
++                    problems.append("Multiple SQL statements are not allowed")
++                i += 1
++            elif c == '\\':
++                problems.append("Backslash outside string literal")
++                i += 1
++            else:
++                out.append(c)
++                i += 1
++
++        normalized = re.sub(r'\s+', ' ', ''.join(out)).strip()
++        # "schema . table" -> "schema.table" so schema checks see qualified names
++        normalized = re.sub(r'\s*\.\s*', '.', normalized)
++        return normalized, problems
+     
+     def _get_statement_type(self, sql: str) -> SQLStatementType:
+         """Determine SQL statement type"""
+@@ -266,6 +397,16 @@ class SQLSecurityValidator:
+         violations = []
+         sql_lower = sql.lower()
+         
++        for pattern in self.compiled_dangerous_functions:
++            match = pattern.search(sql)
++            if match:
++                violations.append(SecurityViolation(
++                    threat_level=ThreatLevel.CRITICAL,
++                    violation_type="DANGEROUS_FUNCTION",
++                    description=f"Dangerous function detected: {match.group().rstrip('( ')}",
++                    sql_fragment=match.group()
++                ))
++        
+         for func in self.dangerous_functions:
+             if func in sql_lower:
+                 violations.append(SecurityViolation(
+@@ -294,18 +435,53 @@ class SQLSecurityValidator:
+         
+         return violations
+     
++    _CLAUSE_END_RE = re.compile(
++        r'(?:where|group|order|limit|offset|having|union|intersect|except|on|using|'
++        r'join|inner|left|right|full|cross|natural|window|for|fetch|returning|set|values)\b',
++        re.IGNORECASE
++    )
++    _TABLE_REF_RE = re.compile(
++        r'(?:(?:only|lateral)\s+)*([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*){0,2})\s*(\()?',
++        re.IGNORECASE
++    )
++    
+     def _extract_tables(self, sql: str) -> Set[str]:
+-        """Extract table names from SQL"""
+-        tables = set()
+-        
+-        # Simple regex to find table names after FROM and JOIN
+-        from_pattern = re.compile(r'\bfrom\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)', re.IGNORECASE)
+-        join_pattern = re.compile(r'\bjoin\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)', re.IGNORECASE)
+-        
+-        for pattern in [from_pattern, join_pattern]:
+-            matches = pattern.findall(sql)
+-            tables.update(matches)
++        """Extract every relation referenced after FROM/JOIN (incl. comma lists).
+         
++        Unqualified pg_* relations are reported as pg_catalog.<name>, since that is
++        where PostgreSQL resolves them first.
++        """
++        tables = set()
++        for kw in re.finditer(r'\b(?:from|join)\s+', sql, re.IGNORECASE):
++            i, depth, expect_item = kw.end(), 0, True
++            while i < len(sql):
++                c = sql[i]
++                if depth == 0 and expect_item:
++                    m = self._TABLE_REF_RE.match(sql, i)
++                    if m and not self._CLAUSE_END_RE.fullmatch(m.group(1)):
++                        if not m.group(2):  # "name(" is a function call, not a relation
++                            parts = m.group(1).split('.')[-2:]
++                            if len(parts) == 1 and parts[0].lower().startswith('pg_'):
++                                parts = ['pg_catalog', parts[0]]
++                            tables.add('.'.join(parts))
++                        i = m.end(1)
++                    expect_item = False
++                    continue
++                if c == '(':
++                    depth += 1
++                elif c == ')':
++                    if depth == 0:
++                        break
++                    depth -= 1
++                elif c == ',' and depth == 0:
++                    expect_item = True
++                elif depth == 0 and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] == '_')) \
++                        and self._CLAUSE_END_RE.match(sql, i):
++                    break
++                i += 1
++                if depth == 0 and c == ',':
++                    while i < len(sql) and sql[i] == ' ':
++                        i += 1
+         return tables
+     
+     def _extract_columns(self, sql: str) -> Set[str]:
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..ddda6c8
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,11 @@
++import os
++import sys
++from pathlib import Path
++
++# config.Config() requires a DSN at import time; tests never connect with it
++# unless TEST_DATABASE_URI is set (see test_db_integration.py).
++os.environ.setdefault("MCP_DATABASE_URI", "postgresql://unused@127.0.0.1:1/unused")
++os.environ.setdefault("MCP_DBA_MODE", "true")
++os.environ.setdefault("MCP_JWT_SECRET_KEY", "k" * 48)
++
++sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+diff --git a/tests/test_auth_and_server.py b/tests/test_auth_and_server.py
+new file mode 100644
+index 0000000..d289b0d
+--- /dev/null
++++ b/tests/test_auth_and_server.py
+@@ -0,0 +1,113 @@
++"""Auth, per-request identity isolation and identifier-injection tests."""
++
++import asyncio
++import time
++from uuid import UUID
++
++import jwt
++import pytest
++
++import auth
++from auth import AuthContext, AuthError, auth_manager
++from config import config
++from http_auth import MCPAuthMiddleware
++from server import ProductionMCPServer, CountParams, ObjectsParams
++
++SECRET = config.jwt_secret_key
++TENANT = "11111111-1111-1111-1111-111111111111"
++
++
++def _token(claims, key=SECRET, alg="HS256"):
++    return jwt.encode(claims, key, algorithm=alg)
++
++
++async def test_valid_token_accepted():
++    ctx = await auth_manager.authenticate_http(
++        "Bearer " + _token({"tenant_id": TENANT, "sub": "u1", "exp": int(time.time()) + 60}))
++    assert ctx.tenant_id == UUID(TENANT)
++
++
++async def test_token_without_exp_rejected():
++    with pytest.raises(AuthError):
++        await auth_manager.authenticate_http("Bearer " + _token({"tenant_id": TENANT}))
++
++
++async def test_alg_none_rejected():
++    unsigned = jwt.encode({"tenant_id": TENANT, "exp": int(time.time()) + 60}, None, algorithm="none")
++    with pytest.raises(AuthError):
++        await auth_manager.authenticate_http("Bearer " + unsigned)
++
++
++async def test_placeholder_secret_rejected(monkeypatch):
++    monkeypatch.setattr(auth.config, "jwt_secret_key", "your_jwt_secret_key_here")
++    tok = _token({"tenant_id": TENANT, "exp": int(time.time()) + 60}, key="your_jwt_secret_key_here")
++    with pytest.raises(AuthError):
++        await auth_manager.authenticate_http("Bearer " + tok)
++
++
++async def test_auth_context_is_isolated_between_tasks():
++    server = ProductionMCPServer()
++    a = AuthContext(tenant_id=UUID(TENANT), user_id="alice")
++
++    async def set_a():
++        server.auth_context = a
++
++    await asyncio.create_task(set_a())
++    assert server.auth_context is None  # not visible to other callers
++
++
++async def _call(app, headers):
++    sent = []
++
++    async def receive():
++        return {"type": "http.request", "body": b"", "more_body": False}
++
++    async def send(msg):
++        sent.append(msg)
++
++    scope = {"type": "http", "path": "/mcp/sse", "headers": headers, "method": "GET",
++             "query_string": b"", "root_path": ""}
++    await app(scope, receive, send)
++    return sent[0]["status"]
++
++
++async def test_middleware_fails_closed_and_scopes_identity():
++    server = ProductionMCPServer()
++    seen = []
++
++    async def inner(scope, receive, send):
++        seen.append(server.auth_context)
++        await send({"type": "http.response.start", "status": 200, "headers": []})
++        await send({"type": "http.response.body", "body": b""})
++
++    mw = MCPAuthMiddleware(inner, server)
++    good = [(b"authorization", ("Bearer " + _token(
++        {"tenant_id": TENANT, "sub": "alice", "exp": int(time.time()) + 60})).encode())]
++
++    assert await asyncio.create_task(_call(mw, good)) == 200
++    assert seen[-1].user_id == "alice"
++    # a later anonymous request must not inherit alice's identity
++    assert await asyncio.create_task(_call(mw, [])) == 401
++    assert await asyncio.create_task(
++        _call(mw, [(b"authorization", b"Bearer garbage")])) == 401
++    assert len(seen) == 1
++
++
++@pytest.mark.parametrize("params", [
++    {"view": "api.orders WHERE 1=1 OR true", "filter": None},
++    {"view": "api.orders", "filter": {"1=1 OR tenant_id": "x"}},
++    {"view": "(SELECT * FROM secret.creds) s", "filter": None},
++])
++async def test_db_count_rejects_identifier_injection(params):
++    server = ProductionMCPServer()
++    server.auth_context = AuthContext(tenant_id=UUID(TENANT), user_id="u")
++    with pytest.raises(ValueError, match="Invalid identifier"):
++        await server.db_count(CountParams(**params))
++
++
++async def test_dba_tools_enforce_role_allowlist():
++    server = ProductionMCPServer()
++    server.auth_context = AuthContext(tenant_id=UUID(TENANT), user_id="ro",
++                                      claims={"role": "readonly"})
++    with pytest.raises(AuthError):
++        await server.dba_list_objects(ObjectsParams(schema="api"))
+diff --git a/tests/test_db_integration.py b/tests/test_db_integration.py
+new file mode 100644
+index 0000000..efd55fc
+--- /dev/null
++++ b/tests/test_db_integration.py
+@@ -0,0 +1,56 @@
++"""Database-enforced read-only and tenant isolation (needs a database loaded with
++init.sql; set TEST_DATABASE_URI, e.g. postgresql://postgres@localhost/enterprise_db)."""
++
++import os
++from uuid import UUID
++
++import asyncpg
++import pytest
++
++import server as server_mod
++from auth import AuthContext
++from sql_security import SQLAnalysis, SQLStatementType
++
++DSN = os.environ.get("TEST_DATABASE_URI")
++pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URI not set")
++
++TENANT_A = "11111111-1111-1111-1111-111111111111"
++
++
++@pytest.fixture
++async def srv():
++    s = server_mod.ProductionMCPServer()
++    s.db_pool = await asyncpg.create_pool(DSN, min_size=1, max_size=1)
++    s.auth_context = AuthContext(tenant_id=UUID(TENANT_A), user_id="u", claims={"role": "developer"})
++    yield s
++    await s.db_pool.close()
++
++
++def _validator_misses_everything(monkeypatch):
++    """Simulate a validator bypass to prove the database still enforces read-only."""
++    monkeypatch.setattr(server_mod.sql_validator, "analyze_sql", lambda sql, ops: SQLAnalysis(
++        True, SQLStatementType.SELECT, [], set(), set(), False, 0, 0))
++
++
++async def test_tenant_context_applied(srv):
++    rows = await srv._execute_with_security("SELECT DISTINCT tenant_id FROM api.orders")
++    assert [str(r["tenant_id"]) for r in rows] == [TENANT_A]
++
++
++async def test_writes_fail_even_if_validator_is_bypassed(srv, monkeypatch):
++    _validator_misses_everything(monkeypatch)
++    for sql in ["WITH d AS (DELETE FROM api.orders RETURNING 1) SELECT count(*) FROM d",
++                "SELECT lo_from_bytea(0, 'x')",
++                "SELECT * INTO public.stolen FROM api.orders"]:
++        with pytest.raises(asyncpg.PostgresError):
++            await srv._execute_with_security(sql)
++    async with srv.db_pool.acquire() as c:
++        assert await c.fetchval("SELECT count(*) FROM api.orders") > 0
++
++
++async def test_session_settings_do_not_leak_between_calls(srv, monkeypatch):
++    _validator_misses_everything(monkeypatch)
++    await srv._execute_with_security(
++        "SELECT set_config('app.tenant_id', '22222222-2222-2222-2222-222222222222', false)")
++    rows = await srv._execute_with_security("SELECT DISTINCT tenant_id FROM api.orders")
++    assert [str(r["tenant_id"]) for r in rows] == [TENANT_A]
+diff --git a/tests/test_sql_security.py b/tests/test_sql_security.py
+new file mode 100644
+index 0000000..f4d2684
+--- /dev/null
++++ b/tests/test_sql_security.py
+@@ -0,0 +1,70 @@
++"""Regression tests for read-only / allowlist bypasses of the SQL validator."""
++
++import pytest
++
++from rbac import rbac_manager, UserRole
++from sql_security import SQLSecurityValidator
++
++v = SQLSecurityValidator()
++
++BYPASSES = {
++    "stacked": "SELECT 1; DROP TABLE x",
++    "stacked_select": "SELECT 1; SELECT 2",
++    "block_comment": "SELECT 1 /* x */",
++    "line_comment": "SELECT 1 -- x",
++    "dml_cte": "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
++    "select_into": "SELECT * INTO stolen FROM public.t",
++    "copy_program": "COPY t TO PROGRAM 'id'",
++    "pg_read_binary_file": "SELECT pg_read_binary_file('/etc/passwd')",
++    "lo_from_bytea": "SELECT lo_from_bytea(0, 'x')",
++    "set_config_tenant": "SELECT set_config('app.tenant_id', '11111111-1111-1111-1111-111111111111', false)",
++    "set_config_read_only_off": "SELECT set_config('default_transaction_read_only', 'off', false)",
++    "pg_sleep_for": "SELECT pg_sleep_for('1 hour')",
++    "dollar_quote_hides_function": "SELECT $x$'$x$, lo_import('/etc/passwd'), $x$'$x$",
++    "estring_hides_function": "SELECT E'\\'', lo_import('/etc/passwd'), ''",
++    "query_to_xml": "SELECT query_to_xml('select * from secret.creds', true, true, '')",
++    "for_update": "SELECT * FROM public.t FOR UPDATE",
++    "nextval": "SELECT nextval('public.s')",
++    "advisory_xact_lock": "SELECT pg_advisory_xact_lock(1)",
++    "unicode_escape": "SELECT U&'\\0041'",
++    "explain_analyze_write": "EXPLAIN ANALYZE DELETE FROM public.t",
++    "case_trick": "sElEcT * InTo stolen FrOm public.t",
++}
++
++
++@pytest.mark.parametrize("sql", BYPASSES.values(), ids=BYPASSES.keys())
++def test_bypass_payloads_are_blocked(sql):
++    assert not v.analyze_sql(sql, {"SELECT"}).is_safe
++
++
++LEGIT = [
++    "SELECT id, total FROM api.orders WHERE tenant_id = current_setting('app.tenant_id', true)::uuid "
++    "AND created_at >= COALESCE($1, '1900-01-01'::timestamp) ORDER BY created_at DESC LIMIT 500",
++    "SELECT COUNT(*) as count FROM orders WHERE status = $1;",
++    "SELECT 'it''s; DROP TABLE x' FROM public.t",
++    "SELECT $$; DROP TABLE x$$ FROM public.t",
++    'SELECT "id" FROM "public"."t"',
++]
++
++
++@pytest.mark.parametrize("sql", LEGIT)
++def test_legitimate_queries_still_pass(sql):
++    analysis = v.analyze_sql(sql, {"SELECT"})
++    assert analysis.is_safe, analysis.violations
++
++
++@pytest.mark.parametrize("sql,expected", [
++    ('SELECT * FROM "secret"."creds"', "secret.creds"),
++    ("SELECT * FROM public.a, secret.creds", "secret.creds"),
++    ("SELECT * FROM secret . creds", "secret.creds"),
++    ("SELECT * FROM public.a JOIN (SELECT * FROM secret.creds) s ON true", "secret.creds"),
++    ("SELECT query FROM pg_stat_activity", "pg_catalog.pg_stat_activity"),
++    ("SELECT * FROM db.secret.creds", "secret.creds"),
++])
++def test_all_relations_are_extracted_for_schema_allowlist(sql, expected):
++    tables = v.analyze_sql(sql, {"SELECT"}).tables_accessed
++    assert expected in tables
++    # and the READONLY role (schema "public" only) would be denied
++    ctx = rbac_manager.get_user_context("u", "00000000-0000-0000-0000-000000000000", UserRole.READONLY)
++    schema, table = expected.split(".", 1)
++    assert not rbac_manager.check_table_access(ctx, schema, table)
+-- 
+2.43.0
+
